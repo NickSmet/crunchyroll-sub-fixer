@@ -1,6 +1,6 @@
 {
   "name": "crunchyroll-sub-fixer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Userscript that renders a chosen Crunchyroll subtitle track as an overlay, fixing tracks the player refuses to show (e.g. same-language audio + subs).",
   "type": "module",
   "scripts": {
