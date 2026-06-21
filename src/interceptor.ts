@@ -1,14 +1,27 @@
 // Patches the page's fetch and rewrites CR's playback/v3 response so its own
-// player/selector receives full subtitle tracks (instead of the forced
-// same-language one). Mirrors the reference extension's monkey-patch/fetch.js,
-// which also returns a modified Response.
+// player/selector receives full subtitle tracks instead of the forced
+// same-language one.
+//
+// CrOptix reference: https://github.com/stratumadev/croptix
+// CrOptix solves this deeper in Katamari by patching the player bundle. We keep
+// the userscript smaller: intercept the playback response and feed Katamari a
+// response shape it can already consume.
+//
+// Dual-subs reference: https://github.com/AndyNoob/crunchyroll-dual-subs
+// The basic page-world fetch patch shape comes from dual-subs: clone
+// playback/v3, inspect/mutate JSON, then return a replacement Response.
 
 import { logPlayback } from "./diagnostics";
 import { updateSession } from "./session";
 import { INJECT_ALL_LANGUAGES } from "./config";
 import { parsePlayback } from "./manifest";
-import { fetchRawVersionManifest } from "./originalSource";
+import {
+  fetchFreshPlaybackManifest,
+  fetchRawVersionManifest,
+  releasePlaybackToken,
+} from "./originalSource";
 import { injectFullSubs } from "./inject";
+import { handleSubtitleProxyFetch, installSubtitleProxyXhr } from "./subtitleProxy";
 
 function readHeader(
   input: RequestInfo | URL,
@@ -39,7 +52,15 @@ export function installInterceptor(): void {
   const w = unsafeWindow as Window & typeof globalThis;
   const originalFetch = w.fetch;
 
+  // CrOptix patches Katamari's internal softsub path. Our narrower equivalent
+  // is a local caption proxy, so we hook fetch/XHR before Katamari requests a
+  // selected injected caption track.
+  installSubtitleProxyXhr(w);
+
   w.fetch = async function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+    const proxyResponse = await handleSubtitleProxyFetch(input);
+    if (proxyResponse) return proxyResponse;
+
     const res = await originalFetch.apply(this, [input, init] as any);
 
     try {
@@ -47,7 +68,9 @@ export function installInterceptor(): void {
         input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
 
       if (res.ok && url.includes("playback/v3")) {
-        // Capture auth so we can replay playback/v3 for the original version.
+        // Dual-subs also extracts auth from Crunchyroll's own player requests.
+        // We only need enough of that context to replay playback/v3 for another
+        // version guid and later refresh the current version.
         const m = url.match(/playback\/v3\/[^/]+\/([^/]+)\/([^/]+)\/play/);
         updateSession({
           auth: readHeader(input, init, "authorization") ?? undefined,
@@ -92,8 +115,24 @@ async function handlePlayback(url: string, res: Response): Promise<Response> {
     return res;
   }
 
-  injectFullSubs(payload, rawOriginal, INJECT_ALL_LANGUAGES);
-  return new Response(JSON.stringify(payload), {
+  // CrOptix treats payload.token as an active playback session token and keeps
+  // that lifecycle in sync. Replaying the current manifest borrows that lesson:
+  // after our helper /play request, return a fresh current manifest so vanilla
+  // Katamari loads video with the newest valid token.
+  const freshCurrent = await fetchFreshPlaybackManifest(url);
+  const responsePayload = freshCurrent.payload ?? payload;
+  if (freshCurrent.payload) {
+    // The first page request opened a token that the vanilla player will no
+    // longer use. Release it after we have a fresh replacement response.
+    void releasePlaybackToken(currentGuid, payload, "initial current manifest");
+  } else {
+    console.warn(
+      "[sub-fixer] could not replay current manifest — falling back to the first playback response",
+    );
+  }
+
+  injectFullSubs(responsePayload, rawOriginal, INJECT_ALL_LANGUAGES);
+  return new Response(JSON.stringify(responsePayload), {
     status: res.status,
     statusText: res.statusText,
     headers: res.headers,

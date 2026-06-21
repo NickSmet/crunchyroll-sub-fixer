@@ -35,14 +35,28 @@ Crunchyroll's `playback/v3` response. For a dubbed version it:
 2. Asks Crunchyroll for that version's playback data once (via
    `GM_xmlhttpRequest`, reusing the auth token from the page's own request),
    which carries the full subtitle tracks for every language. The result is
-   cached per episode, and the temporary playback token it opens is released
-   right after.
-3. Splices those full subtitle URLs back into the original response and hands the
-   modified response to Crunchyroll.
+   cached per episode, and the temporary playback token it opens is released.
+3. Replays the current dub's playback request and returns that fresh manifest to
+   the player, so Crunchyroll receives a valid current playback token.
+4. Splices the full subtitle URLs into `subtitles` for extensions that consume
+   Crunchyroll's external subtitle tracks.
+5. Mirrors the same tracks into `captions` as local WebVTT proxy URLs for the
+   vanilla player. When Crunchyroll asks for one of those local URLs, the script
+   fetches the original ASS subtitle file, converts its dialogue cues to WebVTT,
+   and serves that back to Crunchyroll's caption renderer.
 
-From there Crunchyroll's own player does the rest.
+`GM_xmlhttpRequest` is used deliberately. Crunchyroll's subtitle CDN blocks
+ordinary page `fetch` from reading some subtitle files, even without cookies, so
+the userscript needs Tampermonkey/Violentmonkey's privileged request API for
+reliable subtitle loading.
 
+## Acknowledgements
 
-## Acknowledgements 
-Looking at [crunchyroll-dual-subs](https://github.com/AndyNoob/crunchyroll-dual-subs)
-helped me understand the underlying plumbing.
+[crunchyroll-dual-subs](https://github.com/AndyNoob/crunchyroll-dual-subs)
+helped me understand Crunchyroll's playback responses, subtitle maps, auth
+headers, and the fetch-patching approach.
+
+[CrOptix](https://github.com/stratumadev/croptix) showed the important Katamari
+pieces: playback tokens behave like session tokens, and reliable dub subtitles
+need a soft-sub path rather than Crunchyroll's normal hard-sub handling. This
+userscript reimplements those ideas in a smaller form.

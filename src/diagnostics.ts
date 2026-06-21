@@ -40,7 +40,9 @@ export function logPlayback(url: string, payload: any): void {
   console.log(
     `[${DIAG_TAG}] audio=${summary.audioLocale} | subs=[${summary.subtitles
       .map((s) => `${s.lang}:${s.format}${s.hasUrl ? "" : "(no-url)"}`)
-      .join(", ")}] | caps=[${summary.captions.map((s) => s.lang).join(", ")}]`,
+      .join(", ")}] | caps=[${summary.captions
+      .map((s) => `${s.lang}:${s.format}${s.hasUrl ? "" : "(no-url)"}`)
+      .join(", ")}]`,
   );
 }
 
