@@ -29,7 +29,9 @@ subtitle set for every language.
 ## How it works
 
 The script patches `window.fetch` at `document-start` and watches for
-Crunchyroll's `playback/v3` response. For a dubbed version it:
+Crunchyroll's `playback/vN` response (currently `v4`; the version is read from
+the page's own request, so a version bump doesn't break it as long as the payload
+shape holds). For a dubbed version it:
 
 1. Reads the `versions` list to find the **original** version's id.
 2. Asks Crunchyroll for that version's playback data once (via
@@ -49,6 +51,32 @@ Crunchyroll's `playback/v3` response. For a dubbed version it:
 ordinary page `fetch` from reading some subtitle files, even without cookies, so
 the userscript needs Tampermonkey/Violentmonkey's privileged request API for
 reliable subtitle loading.
+
+## Development
+
+Edits reload on the live Crunchyroll page in ~0.5s, no page refresh or
+reinstall, using [userscript-hot-reload](https://www.npmjs.com/package/userscript-hot-reload):
+
+```bash
+npm install
+npm run dev     # hot-reload server on :8765 + `vite build --watch`
+```
+
+Then, once, open <http://127.0.0.1:8765/> and click **Install loader** (a
+`[HOT] Crunchyroll Sub Fixer` script appears in Tampermonkey). **Disable the
+regular "Crunchyroll Sub Fixer" script while developing** so the two don't both
+patch `fetch`.
+
+If the console shows `[hot-reload:Crunchyroll Sub Fixer] dev server not
+reachable`, the dev server isn't running and *no fixer code is active*.
+
+Debugging helpers, available in the page console (filter by `SUBFIX-DIAG`):
+
+- `__subfixDump()`: the last raw playback JSON.
+- `__subfixTracks()`: injected caption proxy tracks;
+  `__subfixTracks("fr-FR")` returns that track's converted WebVTT.
+
+`npm run build` produces the release `dist/crunchyroll-sub-fixer.user.js`.
 
 ## Acknowledgements
 

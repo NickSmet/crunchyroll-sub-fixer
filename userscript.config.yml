@@ -1,0 +1,12 @@
+# userscript-hot-reload dev server config.
+#
+# Script metadata (@match/@grant/@connect/@run-at) is parsed from the header
+# vite-plugin-monkey writes into dist/crunchyroll-sub-fixer.user.js.
+#
+# `npm run dev` starts this server AND the watch build below. Install the
+# "[HOT]" loader once from the dashboard (http://127.0.0.1:8765/); after that,
+# every save reloads the script in place.
+
+watchDir: ./dist
+port: 8765
+buildCommand: npm run watch
