@@ -1,4 +1,4 @@
-// Patches the page's fetch and rewrites CR's playback/v3 response so its own
+// Patches the page's fetch and rewrites CR's playback (v3/v4) response so its own
 // player/selector receives full subtitle tracks instead of the forced
 // same-language one.
 //
@@ -12,6 +12,7 @@
 // playback/v3, inspect/mutate JSON, then return a replacement Response.
 
 import { logPlayback } from "./diagnostics";
+import { onDispose } from "./hot";
 import { updateSession } from "./session";
 import { INJECT_ALL_LANGUAGES } from "./config";
 import { parsePlayback } from "./manifest";
@@ -22,6 +23,22 @@ import {
 } from "./originalSource";
 import { injectFullSubs } from "./inject";
 import { handleSubtitleProxyFetch, installSubtitleProxyXhr } from "./subtitleProxy";
+
+// CR bumps the playback API version without changing the payload shape (v3 ->
+// v4 in late 2026), so match any version and remember which one the page used.
+// Groups: 1 = version, 2 = platform, 3 = device.
+const PLAYBACK_PLAY_URL = /\/playback\/(v\d+)\/[^/?#]+\/([^/?#]+)\/([^/?#]+)\/play(?:[?#]|$)/;
+
+// Looser than PLAYBACK_PLAY_URL on purpose: if CR reshapes the URL again, this
+// still fires so the breakage is loud instead of silent.
+const LOOKS_LIKE_PLAYBACK_PLAY = /\/playback\/[^/?#]+\/.*\/play(?:[?#]|$)/;
+
+const warned = new Set<string>();
+function warnOnce(key: string, message: string, detail?: unknown): void {
+  if (warned.has(key)) return;
+  warned.add(key);
+  console.warn(`[sub-fixer] ${message}`, detail ?? "");
+}
 
 function readHeader(
   input: RequestInfo | URL,
@@ -55,9 +72,18 @@ export function installInterceptor(): void {
   // CrOptix patches Katamari's internal softsub path. Our narrower equivalent
   // is a local caption proxy, so we hook fetch/XHR before Katamari requests a
   // selected injected caption track.
-  installSubtitleProxyXhr(w);
+  const uninstallXhr = installSubtitleProxyXhr(w);
 
-  w.fetch = async function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+  let disposed = false;
+  const patchedFetch = async function (
+    this: unknown,
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) {
+    // A hot-reloaded successor may be stacked on top of us and unable to
+    // un-stack us; stay out of its way.
+    if (disposed) return originalFetch.apply(this, [input, init] as any);
+
     const proxyResponse = await handleSubtitleProxyFetch(input);
     if (proxyResponse) return proxyResponse;
 
@@ -67,18 +93,22 @@ export function installInterceptor(): void {
       const url =
         input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
 
-      if (res.ok && url.includes("playback/v3")) {
+      const m = res.ok ? url.match(PLAYBACK_PLAY_URL) : null;
+      if (m) {
         // Dual-subs also extracts auth from Crunchyroll's own player requests.
-        // We only need enough of that context to replay playback/v3 for another
-        // version guid and later refresh the current version.
-        const m = url.match(/playback\/v3\/[^/]+\/([^/]+)\/([^/]+)\/play/);
+        // We only need enough of that context to replay the playback request for
+        // another version guid and later refresh the current version.
         updateSession({
           auth: readHeader(input, init, "authorization") ?? undefined,
           tabId: readHeader(input, init, "x-cr-tab-id") ?? undefined,
-          platform: m?.[1],
-          device: m?.[2],
+          apiVersion: m[1],
+          platform: m[2],
+          device: m[3],
         });
         return await handlePlayback(url, res);
+      }
+      if (res.ok && LOOKS_LIKE_PLAYBACK_PLAY.test(url)) {
+        warnOnce("url-shape", "playback request URL shape changed — not intercepting", url);
       }
     } catch (e) {
       console.warn("[sub-fixer] fetch patch failed", e);
@@ -86,6 +116,14 @@ export function installInterceptor(): void {
 
     return res;
   } as typeof w.fetch;
+
+  w.fetch = patchedFetch;
+
+  onDispose(() => {
+    disposed = true;
+    if (w.fetch === patchedFetch) w.fetch = originalFetch;
+    uninstallXhr();
+  });
 
   console.log("[sub-fixer] fetch patched", new Date());
 }
@@ -104,6 +142,12 @@ async function handlePlayback(url: string, res: Response): Promise<Response> {
   }
 
   logPlayback(url, payload);
+
+  if (!Array.isArray(payload?.versions) || !payload?.subtitles) {
+    warnOnce("payload-shape", "playback payload shape changed (no versions/subtitles) — leaving it unmodified", {
+      keys: Object.keys(payload ?? {}),
+    });
+  }
 
   const { originalGuid, currentGuid } = parsePlayback(payload);
   // Only a dub version needs fixing; the original already has full subs.

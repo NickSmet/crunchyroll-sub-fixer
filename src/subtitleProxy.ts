@@ -1,5 +1,6 @@
 import { DIAG_TAG } from "./diagnostics";
 import { gmFetch } from "./fetcher";
+import { persistent } from "./hot";
 
 // CrOptix reference: https://github.com/stratumadev/croptix
 // CrOptix patches Katamari and renders ASS subtitles through SubtitlesOctopus.
@@ -29,9 +30,14 @@ interface ProxyRecord {
 
 const PROXY_PREFIX = "https://www.crunchyroll.com/__subfix__/caption/";
 
-let nextId = 1;
-const byKey = new Map<string, ProxyRecord>();
-const byUrl = new Map<string, ProxyRecord>();
+// Persisted across hot reloads: the player already holds proxy URLs from the
+// previous build and will keep requesting them.
+const state = persistent("subtitleProxy", () => ({
+  nextId: 1,
+  byKey: new Map<string, ProxyRecord>(),
+  byUrl: new Map<string, ProxyRecord>(),
+}));
+const { byKey, byUrl } = state;
 
 export function createCaptionProxyTrack(language: string, source: SourceTrack): ProxyTrack | null {
   if (!source.url) return null;
@@ -40,7 +46,7 @@ export function createCaptionProxyTrack(language: string, source: SourceTrack): 
   let record = byKey.get(key);
   if (!record) {
     record = {
-      id: String(nextId++),
+      id: String(state.nextId++),
       language,
       sourceUrl: source.url,
       sourceFormat: source.format,
@@ -54,6 +60,15 @@ export function createCaptionProxyTrack(language: string, source: SourceTrack): 
     format: "vtt",
     url: proxyUrl(record.id),
   };
+}
+
+/** Debug view of every proxy track created so far (see diagnostics.ts). */
+export function listProxyTracks(): Array<{ language: string; url: string; sourceUrl: string }> {
+  return [...byUrl.entries()].map(([url, r]) => ({
+    language: r.language,
+    url,
+    sourceUrl: r.sourceUrl,
+  }));
 }
 
 export async function handleSubtitleProxyFetch(
@@ -82,17 +97,25 @@ export async function handleSubtitleProxyFetch(
   }
 }
 
-export function installSubtitleProxyXhr(w: Window & typeof globalThis): void {
+/**
+ * Patches XHR so proxy caption URLs are answered locally. Returns an uninstall
+ * function (used on hot reload): it restores the prototype methods when ours are
+ * still on top, and otherwise turns our wrappers into pass-throughs so a newer
+ * wrapper stacked above them keeps working.
+ */
+export function installSubtitleProxyXhr(w: Window & typeof globalThis): () => void {
   const Xhr = w.XMLHttpRequest;
-  if (!Xhr || (Xhr.prototype as any).__subfixProxyPatched) return;
+  if (!Xhr) return () => {};
 
-  const originalOpen = Xhr.prototype.open;
-  const originalSend = Xhr.prototype.send;
+  const proto = Xhr.prototype;
+  const originalOpen = proto.open;
+  const originalSend = proto.send;
+  let disposed = false;
 
   // Katamari's text renderer may use XHR instead of fetch. This is not part of
   // CrOptix; it is the compatibility shim that lets vanilla Katamari consume
   // the softsub proxy URL as if it were a normal WebVTT caption file.
-  Xhr.prototype.open = function (
+  const patchedOpen = function (
     this: XMLHttpRequest & { __subfixProxyRecord?: ProxyRecord },
     method: string,
     url: string | URL,
@@ -100,7 +123,7 @@ export function installSubtitleProxyXhr(w: Window & typeof globalThis): void {
     username?: string | null,
     password?: string | null,
   ): void {
-    const record = findProxyRecord(requestUrl(url));
+    const record = disposed ? null : findProxyRecord(requestUrl(url));
     if (!record) {
       delete this.__subfixProxyRecord;
       return originalOpen.call(this, method, url, async ?? true, username ?? null, password ?? null);
@@ -109,9 +132,9 @@ export function installSubtitleProxyXhr(w: Window & typeof globalThis): void {
     this.__subfixProxyRecord = record;
     defineXhrValue(this, "readyState", XMLHttpRequest.OPENED);
     emitXhr(this, "readystatechange");
-  };
+  } as typeof proto.open;
 
-  Xhr.prototype.send = function (
+  const patchedSend = function (
     this: XMLHttpRequest & { __subfixProxyRecord?: ProxyRecord },
     body?: Document | XMLHttpRequestBodyInit | null,
   ): void {
@@ -121,12 +144,16 @@ export function installSubtitleProxyXhr(w: Window & typeof globalThis): void {
     }
 
     void completeProxyXhr(this, record);
-  };
+  } as typeof proto.send;
 
-  Object.defineProperty(Xhr.prototype, "__subfixProxyPatched", {
-    value: true,
-    configurable: true,
-  });
+  proto.open = patchedOpen;
+  proto.send = patchedSend;
+
+  return () => {
+    disposed = true;
+    if (proto.open === patchedOpen) proto.open = originalOpen;
+    if (proto.send === patchedSend) proto.send = originalSend;
+  };
 }
 
 async function completeProxyXhr(xhr: XMLHttpRequest, record: ProxyRecord): Promise<void> {

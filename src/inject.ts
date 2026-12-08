@@ -1,4 +1,4 @@
-// Rewrites a playback/v3 payload so CR's own player/selector sees full subtitle
+// Rewrites a playback payload (v3/v4) so CR's own player/selector sees full subtitle
 // tracks instead of the forced same-language one. Mutates and returns payload.
 //
 // CrOptix reference: https://github.com/stratumadev/croptix

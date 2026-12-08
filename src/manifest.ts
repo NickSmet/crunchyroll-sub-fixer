@@ -1,4 +1,4 @@
-// Minimal parse of CR's playback/v3 response — just the version info we need to
+// Minimal parse of CR's playback response (v3/v4 share this shape) — just the version info we need to
 // decide whether/where to inject full subtitles.
 
 export interface Version {

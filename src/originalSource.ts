@@ -6,6 +6,7 @@
 import { gmFetch } from "./fetcher";
 import { getSession } from "./session";
 import { DIAG_TAG } from "./diagnostics";
+import { persistent } from "./hot";
 
 export interface PlaybackManifestFetch {
   status: number | null;
@@ -15,9 +16,9 @@ export interface PlaybackManifestFetch {
 // Raw payloads cached per version guid (avoids extra /play calls when switching
 // audio versions within an episode). Stores resolved promises to also dedupe
 // concurrent in-flight requests.
-const rawCache = new Map<string, Promise<any | null>>();
+const rawCache = persistent("rawCache", () => new Map<string, Promise<any | null>>());
 
-/** Raw playback/v3 payload for a version guid, cached. Returns null on failure. */
+/** Raw playback payload for a version guid, cached. Returns null on failure. */
 export function fetchRawVersionManifest(guid: string): Promise<any | null> {
   const cached = rawCache.get(guid);
   if (cached) return cached;
@@ -31,7 +32,7 @@ export function fetchRawVersionManifest(guid: string): Promise<any | null> {
 }
 
 async function doFetchRaw(guid: string): Promise<any | null> {
-  const { platform, device } = getSession();
+  const { apiVersion, platform, device } = getSession();
   const headers = buildPlaybackHeaders();
   if (!headers) {
     return null;
@@ -40,7 +41,7 @@ async function doFetchRaw(guid: string): Promise<any | null> {
   // Dual-subs uses the same marker on redundant Crunchyroll API requests. It is
   // not required by CR; it just makes our helper traffic distinguishable while
   // debugging alongside the page's own requests.
-  const url = `https://www.crunchyroll.com/playback/v3/${guid}/${platform}/${device}/play?dual_sub=676767`;
+  const url = `https://www.crunchyroll.com/playback/${apiVersion}/${guid}/${platform}/${device}/play?dual_sub=676767`;
   const { payload } = await fetchPlaybackJson(url, headers, "version manifest");
   if (!payload) {
     return null;
